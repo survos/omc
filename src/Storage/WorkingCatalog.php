@@ -260,6 +260,32 @@ final class WorkingCatalog
         $this->change('wc_entity', $id, ['name' => $name, 'shape_json' => self::json($shape)]);
     }
 
+    /**
+     * Give an entity one more identifier in another scope, such as a script key (`slugline` / `img:office-airshaft`).
+     * The first identifier stays the entity's working ID; a scope and value already in use anywhere are rejected.
+     */
+    public function addIdentifier(string $id, string $scope, string $value): void
+    {
+        if (!$this->editing) {
+            throw new \LogicException('Mutations require revise().');
+        }
+        if ('' === trim($scope) || '' === trim($value)) {
+            throw new \InvalidArgumentException('Identifier scope and value are required.');
+        }
+        $row = $this->query('SELECT extra_json FROM wc_entity WHERE id=?', [$id]);
+        if (!$row) {
+            throw new \InvalidArgumentException('Unknown entity.');
+        }
+        $taken = $this->query('SELECT entity_id FROM wc_identifier WHERE scope=? AND value=?', [$scope, $value]);
+        if ($taken) {
+            throw new \InvalidArgumentException(sprintf('Identifier %s:%s already belongs to %s.', $scope, $value, $taken[0]['entity_id']));
+        }
+        $extra = self::decode($row[0]['extra_json']);
+        $extra->identifier[] = (object) ['identifierScope' => $scope, 'identifierValue' => $value];
+        $this->insert('wc_identifier', ['scope' => $scope, 'value' => $value, 'entity_id' => $id, 'ordinal' => \count($extra->identifier) - 1]);
+        $this->change('wc_entity', $id, ['extra_json' => self::json($extra)]);
+    }
+
     /** Native OMC payload edits, validated against the pinned schema on commit. */
     public function setEntityField(string $id, string $field, mixed $value): void
     {
@@ -384,6 +410,55 @@ final class WorkingCatalog
         $ids = $this->query('SELECT scope, value FROM wc_identifier WHERE entity_id=? ORDER BY ordinal', [$assetId]);
         $reference = (object) ['identifier' => array_map(static fn ($id) => (object) ['identifierScope' => $id['scope'], 'identifierValue' => $id['value']], $ids)];
         $this->change('wc_clip', $clipId, ['asset_id' => $assetId, 'asset_ref_json' => self::json($reference)]);
+    }
+
+    /**
+     * Add a new media Asset to an existing source document: an OMC Asset entity whose customData holds one
+     * `rph.media/1` value with `url` and `kind`. Its url becomes version 1, selected, with `$provenance`.
+     *
+     * @return string the new entity's working ID
+     */
+    public function addMediaAsset(string $source, \stdClass $entity, \stdClass $provenance): string
+    {
+        if (!$this->editing) {
+            throw new \LogicException('Mutations require revise().');
+        }
+        if (!$this->query('SELECT id FROM wc_source WHERE id=?', [$source])) {
+            throw new \InvalidArgumentException('Unknown source document: '.$source);
+        }
+        if ('Asset' !== ($entity->entityType ?? null) || !isset($entity->identifier[0])) {
+            throw new \InvalidArgumentException('Expected an OMC Asset with an identifier.');
+        }
+        $extensions = array_values(array_filter($entity->customData ?? [], static fn ($c) => 'rph' === ($c->domain ?? null) && 'rph.media/1' === ($c->namespace ?? null)));
+        $value = $extensions[0]->value ?? null;
+        if (1 !== count($extensions) || 1 !== count($entity->customData) || !$value instanceof \stdClass || '' === trim((string) ($value->url ?? '')) || '' === trim((string) ($value->kind ?? ''))) {
+            throw new \InvalidArgumentException('A media Asset needs exactly one rph.media/1 value with url and kind.');
+        }
+        new Catalog(self::json([$entity]));
+        $key = Identifier::fromObject($entity->identifier[0])->key();
+        foreach ($entity->identifier as $id) {
+            if ($this->query('SELECT entity_id FROM wc_identifier WHERE scope=? AND value=?', [$id->identifierScope, $id->identifierValue])) {
+                throw new \InvalidArgumentException('Identifier already in the catalog: '.$id->identifierScope.':'.$id->identifierValue);
+            }
+        }
+        $base = clone $entity;
+        unset($base->name, $base->sceneNumber, $base->customData);
+        $custom = [(object) ['domain' => 'rph', 'namespace' => 'rph.media/1']];
+        $ordinal = (int) $this->query('SELECT coalesce(max(ordinal),-1)+1 AS n FROM wc_entity WHERE source_id=?', [$source])[0]['n'];
+        $this->insert('wc_entity', ['id' => $key, 'source_id' => $source, 'ordinal' => $ordinal, 'entity_type' => 'Asset', 'name' => $entity->name ?? null, 'display_number' => null, 'shape_json' => self::json(array_keys(get_object_vars($entity))), 'extra_json' => self::json($base), 'custom_data_json' => self::json($custom)]);
+        foreach ($entity->identifier as $i => $id) {
+            $this->insert('wc_identifier', ['scope' => $id->identifierScope, 'value' => $id->identifierValue, 'entity_id' => $key, 'ordinal' => $i]);
+        }
+        $extensionId = hash('sha256', $key.':0');
+        $remaining = clone $value;
+        unset($remaining->url, $remaining->kind);
+        $this->insert('wc_extension', ['id' => $extensionId, 'entity_id' => $key, 'ordinal' => 0, 'namespace' => 'rph.media/1', 'shape_json' => self::json(array_keys(get_object_vars($value))), 'extra_json' => self::json($remaining)]);
+        $versionId = hash('sha256', $key.':version:1');
+        $this->insert('wc_media', ['entity_id' => $key, 'extension_id' => $extensionId, 'selected_version_id' => $versionId]);
+        $this->insert('wc_asset_version', ['id' => $versionId, 'asset_id' => $key, 'version_number' => 1, 'url' => $value->url, 'kind' => $value->kind, 'provenance_json' => self::json($provenance), 'created_revision' => $this->revision() + 1]);
+        $this->changes[] = ['operation' => 'addMediaAsset', 'source' => $source, 'asset_id' => $key];
+
+        return $key;
     }
 
     /** Register an immutable candidate. Selection is a separate explicit operation. */

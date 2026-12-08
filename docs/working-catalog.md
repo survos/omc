@@ -61,6 +61,8 @@ All mutations run inside `revise(expectedRevision, actor, callback)`:
 - `setEntityField(id, field, value)` edits native OMC data such as character profile, description or Context.features, with schema/reference validation. Identity and normalized fields are protected.
 - `retimeClip(id, startFrame, durationFrames, sourceStartFrame)` enforces nonnegative integer frames, positive duration, track bounds and no same-track overlap.
 - `selectClipAsset(clipId, mediaEntityId)` explicitly changes one clip's media selection.
+- `addMediaAsset(sourceDocument, assetEntity, provenanceObject)` adds a new media Asset to an existing source document (such as `assets.json`): an OMC Asset with one `rph.media/1` value holding `url` and `kind`. Its URL becomes version 1, selected. A duplicate identifier or an unknown document is rejected, and the whole batch rolls back. Returns the working ID.
+- `addIdentifier(entityId, scope, value)` gives an entity another identifier, such as `slugline` / `img:office-airshaft`. It is exported with the entity's identifiers. A value already used in that scope is rejected.
 - `addAssetVersion(assetId, url, kind, provenanceObject)` registers a candidate without selecting it; returns its ID.
 - `selectAssetVersion(assetId, versionId)` selects a candidate belonging to that asset. All clips using that media identity see the selected URL. To keep independent takes pinned simultaneously, use distinct media identities.
 - `setShotRecipe(shotId, field, value)` edits allowed renderer recipe fields and validates embedded RPH references.

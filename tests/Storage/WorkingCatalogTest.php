@@ -148,6 +148,46 @@ final class WorkingCatalogTest extends TestCase
         $store->revise(3, 'editor', fn (WorkingCatalog $s) => $s->selectAssetVersion($media[1]['entity_id'], $version));
     }
 
+    public function testMediaAssetIsAddedToItsSourceDocument(): void
+    {
+        $store = $this->store();
+        $asset = self::entity('media/c', 'Asset', ['name' => 'img:c', 'assetFC' => (object) ['functionalType' => 'artwork']], 'rph.media/1', ['url' => '/c.png', 'kind' => 'image', 'credit' => 'Generated', 'extras' => (object) ['legacyMediaId' => 'img:c']]);
+        $store->revise(1, 'editor', fn (WorkingCatalog $s) => $s->addMediaAsset('media.json', $asset, (object) ['source' => 'test']));
+
+        $documents = $store->exportDocuments();
+        self::assertEquals(json_decode($this->documents()['story.json']), json_decode($documents['story.json']));
+        $media = json_decode($documents['media.json']);
+        self::assertCount(4, $media);
+        self::assertEquals($asset, $media[3]);
+        self::assertSame(2, $store->revision());
+
+        // The same identifier cannot be added twice, and the failed batch leaves no revision.
+        try {
+            $store->revise(2, 'editor', fn (WorkingCatalog $s) => $s->addMediaAsset('media.json', $asset, (object) []));
+            self::fail('Duplicate identifier accepted.');
+        } catch (\InvalidArgumentException) {
+        }
+        self::assertSame(2, $store->revision());
+        $this->expectException(\InvalidArgumentException::class);
+        $store->revise(2, 'editor', fn (WorkingCatalog $s) => $s->addMediaAsset('nowhere.json', self::entity('media/d', 'Asset', [], 'rph.media/1', ['url' => '/d.png', 'kind' => 'image']), (object) []));
+    }
+
+    public function testSecondIdentifierIsExportedAndUnique(): void
+    {
+        $store = $this->store();
+        $media = $store->rows('media');
+        $store->revise(1, 'editor', fn (WorkingCatalog $s) => $s->addIdentifier($media[0]['entity_id'], 'slugline', 'img:a'));
+
+        $asset = json_decode($store->exportDocuments()['media.json'])[0];
+        self::assertEquals([(object) ['identifierScope' => 'test', 'identifierValue' => 'media/a'], (object) ['identifierScope' => 'slugline', 'identifierValue' => 'img:a']], $asset->identifier);
+        self::assertSame($media[0]['entity_id'], $store->rows('media')[0]['entity_id'], 'The working ID does not change.');
+        // References by either identifier resolve to the same entity.
+        $store->revise(2, 'editor', fn (WorkingCatalog $s) => $s->selectClipAsset($store->rows('clip')[1]['id'], $media[0]['entity_id']));
+
+        $this->expectException(\InvalidArgumentException::class);
+        $store->revise(3, 'editor', fn (WorkingCatalog $s) => $s->addIdentifier($media[1]['entity_id'], 'slugline', 'img:a'));
+    }
+
     public function testInvalidExtensionReferenceRollsBackImport(): void
     {
         $docs = $this->documents();
